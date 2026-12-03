@@ -18,6 +18,8 @@ import {
 } from "../types/studio";
 import {
   base64ToArrayBuffer,
+  concatSamplesWithPause,
+  decodeAudioDataSafe,
   encodeWav16Bit,
   getSharedAudioContext,
 } from "../utils/audioEngine";
@@ -88,6 +90,41 @@ export const SingleStudioView: React.FC<SingleStudioViewProps> = ({
     }, 0);
   };
 
+  const splitIntoNaturalChunks = (raw: string, maxChars = 680): string[] => {
+    const clean = raw.trim();
+    if (clean.length <= maxChars) return [clean];
+    const sentences = clean
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const chunks: string[] = [];
+    let current = "";
+    for (const sentence of sentences) {
+      if (sentence.length > maxChars) {
+        if (current) {
+          chunks.push(current);
+          current = "";
+        }
+        // Fallback split on commas/spaces for unusually long run-on sentences
+        let rest = sentence;
+        while (rest.length > maxChars) {
+          let cut = rest.lastIndexOf(" ", maxChars);
+          if (cut < 100) cut = maxChars;
+          chunks.push(rest.slice(0, cut).trim());
+          rest = rest.slice(cut).trim();
+        }
+        if (rest) current = rest;
+      } else if ((current ? current.length + 1 : 0) + sentence.length <= maxChars) {
+        current = current ? `${current} ${sentence}` : sentence;
+      } else {
+        if (current) chunks.push(current);
+        current = sentence;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  };
+
   const handleSynthesize = async () => {
     if (!activeText.trim()) {
       setErrorMsg("Masukkan naskah bahasa Inggris terlebih dahulu.");
@@ -98,52 +135,119 @@ export const SingleStudioView: React.FC<SingleStudioViewProps> = ({
     setGenerating(true);
 
     try {
-      const payload = project.isDialogueMode
-        ? {
-            text: activeText,
-            multiSpeaker: true,
-            speakers: [
-              {
-                speaker: project.speakerPair.speaker1Name || "Alex",
-                voiceName: project.speakerPair.speaker1Voice,
-                style: project.speakerPair.speaker1Style,
-              },
-              {
-                speaker: project.speakerPair.speaker2Name || "Sam",
-                voiceName: project.speakerPair.speaker2Voice,
-                style: project.speakerPair.speaker2Style,
-              },
-            ],
+      if (project.isDialogueMode || activeText.trim().length <= 850) {
+        const payload = project.isDialogueMode
+          ? {
+              text: activeText,
+              multiSpeaker: true,
+              speakers: [
+                {
+                  speaker: project.speakerPair.speaker1Name || "Alex",
+                  voiceName: project.speakerPair.speaker1Voice,
+                  style: project.speakerPair.speaker1Style,
+                },
+                {
+                  speaker: project.speakerPair.speaker2Name || "Sam",
+                  voiceName: project.speakerPair.speaker2Voice,
+                  style: project.speakerPair.speaker2Style,
+                },
+              ],
+            }
+          : {
+              text: activeText,
+              voiceName: project.voiceConfig.baseVoice,
+              model: project.voiceConfig.model,
+              accent: project.voiceConfig.accent,
+              tone: project.voiceConfig.tone,
+              emotionIntensity: project.voiceConfig.emotionIntensity,
+              style: project.voiceConfig.customStyle,
+              useVoiceDesign: project.voiceConfig.useVoiceDesign,
+            };
+
+        const res = await fetch("/api/v1/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await safeParseJsonResponse<{
+          audioBase64: string;
+          model: string;
+        }>(res);
+
+        const wavBuf = base64ToArrayBuffer(data.audioBase64);
+        const decoded = await decodeAudioDataSafe(wavBuf);
+        await onSaveSingleAudio(wavBuf, decoded.duration);
+        setStatusNote(
+          `Audio selesai dibuat (${decoded.duration.toFixed(2)} dtk · ${data.model})`
+        );
+      } else {
+        // Smart parallel chunking for long scripts (fast & Vercel timeout-safe)
+        const chunks = splitIntoNaturalChunks(activeText, 680);
+        const buffers: Array<ArrayBuffer | null> = new Array(chunks.length).fill(null);
+        let doneCount = 0;
+        let cursor = 0;
+        let usedModel: string = project.voiceConfig.model;
+
+        setStatusNote(`Memproses naskah panjang (${chunks.length} segmen paralel)...`);
+
+        const worker = async () => {
+          while (cursor < chunks.length) {
+            const idx = cursor++;
+            const res = await fetch("/api/v1/tts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                text: chunks[idx],
+                voiceName: project.voiceConfig.baseVoice,
+                model: project.voiceConfig.model,
+                accent: project.voiceConfig.accent,
+                tone: project.voiceConfig.tone,
+                emotionIntensity: project.voiceConfig.emotionIntensity,
+                style: project.voiceConfig.customStyle,
+                useVoiceDesign: project.voiceConfig.useVoiceDesign,
+              }),
+            });
+            const data = await safeParseJsonResponse<{
+              audioBase64: string;
+              model: string;
+            }>(res);
+            usedModel = data.model || usedModel;
+            buffers[idx] = base64ToArrayBuffer(data.audioBase64);
+            doneCount++;
+            setStatusNote(
+              `Memproses segmen ${doneCount}/${chunks.length}...`
+            );
           }
-        : {
-            text: activeText,
-            voiceName: project.voiceConfig.baseVoice,
-            model: project.voiceConfig.model,
-            accent: project.voiceConfig.accent,
-            tone: project.voiceConfig.tone,
-            emotionIntensity: project.voiceConfig.emotionIntensity,
-            style: project.voiceConfig.customStyle,
-            useVoiceDesign: project.voiceConfig.useVoiceDesign,
-          };
+        };
 
-      const res = await fetch("/api/v1/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+        await Promise.all(
+          Array.from({ length: Math.min(3, chunks.length) }, () => worker())
+        );
 
-      const data = await safeParseJsonResponse<{
-        audioBase64: string;
-        model: string;
-      }>(res);
+        const decodedTracks: Array<{ samples: Float32Array; text: string }> = [];
+        let sampleRate = 24000;
+        for (let i = 0; i < buffers.length; i++) {
+          const buf = buffers[i];
+          if (!buf) continue;
+          const decoded = await decodeAudioDataSafe(buf);
+          sampleRate = decoded.sampleRate;
+          decodedTracks.push({
+            samples: new Float32Array(decoded.getChannelData(0)),
+            text: chunks[i],
+          });
+        }
 
-      const wavBuf = base64ToArrayBuffer(data.audioBase64);
-      const ctx = getSharedAudioContext();
-      const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
-      await onSaveSingleAudio(wavBuf, decoded.duration);
-      setStatusNote(
-        `Audio selesai dibuat (${decoded.duration.toFixed(2)} dtk · ${data.model})`
-      );
+        const { merged } = concatSamplesWithPause(decodedTracks, sampleRate, 220);
+        const finalWav = encodeWav16Bit(merged, sampleRate);
+        const totalDuration = merged.length / sampleRate;
+        await onSaveSingleAudio(finalWav, totalDuration);
+        setStatusNote(
+          `Audio selesai digabungkan dari ${chunks.length} segmen (${totalDuration.toFixed(
+            2
+          )} dtk · ${usedModel})`
+        );
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan.");
     } finally {
