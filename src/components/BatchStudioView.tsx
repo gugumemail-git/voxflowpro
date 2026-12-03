@@ -26,6 +26,7 @@ import {
   getSharedAudioContext,
   processAudioWithAcoustics,
 } from "../utils/audioEngine";
+import { safeParseJsonResponse } from "../utils/apiClient";
 import { loadAudioBuffer, saveAudioBuffer } from "../utils/storage";
 
 interface BatchStudioViewProps {
@@ -301,10 +302,14 @@ export const BatchStudioView: React.FC<BatchStudioViewProps> = ({
           }),
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `HTTP ${res.status}`);
-        }
+        const data = await safeParseJsonResponse<{
+          results?: Array<{
+            id: string;
+            ok: boolean;
+            audioBase64?: string;
+            error?: string;
+          }>;
+        }>(res);
 
         const resultsMap = new Map<
           string,
@@ -440,8 +445,7 @@ export const BatchStudioView: React.FC<BatchStudioViewProps> = ({
           style: line.styleOverride || project.voiceConfig.customStyle,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Gagal mengulang baris.");
+      const data = await safeParseJsonResponse<{ audioBase64: string }>(res);
 
       const wavBuf = base64ToArrayBuffer(data.audioBase64);
       const audioKey = `audio_${project.id}_${line.id}`;

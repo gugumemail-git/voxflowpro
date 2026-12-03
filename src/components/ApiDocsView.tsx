@@ -111,11 +111,18 @@ await fs.writeFile("output.wav", Buffer.from(arrayBuffer));`;
       const latencyMs = Math.round(performance.now() - t0);
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errText = await res.text();
+        let msg = `HTTP ${res.status}`;
+        try {
+          const errObj = JSON.parse(errText);
+          if (errObj?.error) msg = errObj.error;
+        } catch {
+          if (errText) msg = `HTTP ${res.status}: ${errText.slice(0, 120)}`;
+        }
         setTestResult({
           status: res.status,
           latencyMs,
-          error: errData.error || `HTTP ${res.status}`,
+          error: msg,
         });
         return;
       }
@@ -131,7 +138,8 @@ await fs.writeFile("output.wav", Buffer.from(arrayBuffer));`;
           previewJson: `Binary audio/wav (${blob.size.toLocaleString("id-ID")} bytes)`,
         });
       } else {
-        const data = await res.json();
+        const raw = await res.text();
+        const data = JSON.parse(raw);
         const audioUrl = `data:audio/wav;base64,${data.audioBase64}`;
         setTestResult({
           status: res.status,

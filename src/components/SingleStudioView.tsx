@@ -21,6 +21,7 @@ import {
   encodeWav16Bit,
   getSharedAudioContext,
 } from "../utils/audioEngine";
+import { safeParseJsonResponse } from "../utils/apiClient";
 import { VoiceInspector } from "./VoiceInspector";
 import { WaveformPlayer } from "./WaveformPlayer";
 
@@ -131,10 +132,10 @@ export const SingleStudioView: React.FC<SingleStudioViewProps> = ({
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Gagal menghasilkan audio (${res.status}).`);
-      }
+      const data = await safeParseJsonResponse<{
+        audioBase64: string;
+        model: string;
+      }>(res);
 
       const wavBuf = base64ToArrayBuffer(data.audioBase64);
       const ctx = getSharedAudioContext();
@@ -180,8 +181,8 @@ export const SingleStudioView: React.FC<SingleStudioViewProps> = ({
       });
 
       if (!res.ok || !res.body) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || "Gagal memulai streaming audio.");
+        await safeParseJsonResponse(res);
+        throw new Error("Gagal memulai streaming audio.");
       }
 
       const ctx = getSharedAudioContext();
@@ -265,8 +266,7 @@ export const SingleStudioView: React.FC<SingleStudioViewProps> = ({
           mode: project.isDialogueMode ? "dialogue" : "narration",
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Gagal merapikan naskah.");
+      const data = await safeParseJsonResponse<{ lines?: string[] }>(res);
       if (Array.isArray(data.lines) && data.lines.length > 0) {
         setActiveText(data.lines.join("\n"));
         setStatusNote("Naskah dioptimalkan untuk ritme pengucapan native Inggris.");
