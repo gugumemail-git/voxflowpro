@@ -1,0 +1,6 @@
+{
+  "name": "VoxForge Studio",
+  "description": "Studio teks-ke-suara native Inggris profesional gratis dengan penyesuaian akustik mendalam, antrean ribuan baris cepat, ekspor massal berkualitas tinggi, dan integrasi API REST.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
